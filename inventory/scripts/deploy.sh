@@ -18,11 +18,8 @@ npm install --omit=dev
 echo "==> Restarting app..."
 if command -v pm2 &> /dev/null; then
   pm2 delete cache-inventory 2>/dev/null || true
-  BASE_PATH=/shit \
-  ANTHROPIC_API_KEY=$(grep 'ANTHROPIC_API_KEY' /root/.bashrc | cut -d'"' -f2) \
-  JWT_SECRET=$(grep 'JWT_SECRET' /root/.bashrc | cut -d'"' -f2) \
-  DATABASE_URL=$(grep 'DATABASE_URL' /root/.bashrc | cut -d'"' -f2) \
-  pm2 start server.js --name cache-inventory --cwd "$APP_DIR"
+  # Env vars (DB, API keys, email) live in ecosystem.config.js on the server
+  pm2 start "$REPO_DIR/ecosystem.config.js" --only cache-inventory
   pm2 save
 else
   echo "WARNING: pm2 not found."

@@ -1572,11 +1572,16 @@ async function resetSubmit() {
       body: JSON.stringify({ token: pendingResetToken, password }),
     }).then(r => r.json());
     if (data.error) { errEl.textContent = data.error; return; }
-    token = data.token;
-    currentUserEmail = data.email;
-    localStorage.setItem('cache_token', token);
-    showApp();
-    await loadItems();
+    // Password changed: old sessions are revoked, so go back to sign in
+    pendingResetToken = null;
+    token = '';
+    localStorage.removeItem('cache_token');
+    newPwEl.value = '';
+    cfEl.value = '';
+    showLoginView();
+    document.getElementById('auth-email').value = data.email;
+    errEl.style.color = 'var(--green)';
+    errEl.textContent = 'Password updated — please sign in.';
   } catch {
     errEl.textContent = 'Reset failed — please try again.';
   } finally {
@@ -1599,6 +1604,7 @@ async function authSubmit() {
   const confirm  = cfEl.value;
 
   errEl.textContent = '';
+  errEl.style.color = '';
   [emailEl, pwEl, cfEl].forEach(clearErr);
 
   let valid = true;

@@ -198,7 +198,7 @@ router.post('/api/auth/forgot-password', resetLimiter, requireJSON, ar(async (re
       subject: 'Password reset — SHIT Inventory',
       text:    `You requested a password reset.\n\nClick the link below to set a new password. This link expires in 1 hour.\n\n${resetUrl}\n\nIf you didn't request this, ignore this email.`,
       html:    `<p>You requested a password reset for your SHIT Inventory account.</p><p><a href="${resetUrl}">Reset your password →</a></p><p>This link expires in 1 hour. If you didn't request this, ignore this email.</p>`,
-    }).catch(() => {}); // non-fatal — don't leak send failures
+    }).catch(err => console.error('Password reset email failed:', err.message)); // non-fatal — don't leak send failures
   }
 
   res.json({ ok: true }); // always succeed to prevent user enumeration
