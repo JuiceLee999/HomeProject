@@ -317,6 +317,8 @@ main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 80px; }
 .star-btn { background: none; border: none; font-size: 28px; cursor: pointer; color: var(--border); transition: color 0.15s; }
 .star-btn.lit { color: var(--amber); }
 
+.auth-turnstile { margin-bottom: 14px; }
+
 /* Forgot password form */
 #forgot-form { display: none; }
 
@@ -348,6 +350,7 @@ main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 80px; }
       </div>
       <div class="auth-field"><label>Email</label><input type="email" id="login-email" placeholder="you@example.com"></div>
       <div class="auth-field"><label>Password</label><input type="password" id="login-pass" placeholder="Your password"></div>
+      <div class="auth-turnstile" id="login-turnstile"></div>
       <button class="btn-auth" onclick="doLogin()">Sign In</button>
       <a class="auth-forgot" onclick="authTab('forgot')">Forgot password?</a>
       <div class="auth-err" id="login-err"></div>
@@ -373,6 +376,7 @@ main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 80px; }
           <div class="role-btn-sub">List my land</div>
         </div>
       </div>
+      <div class="auth-turnstile" id="register-turnstile"></div>
       <button class="btn-auth" onclick="doRegister()">Create Account</button>
       <div class="auth-err" id="reg-err"></div>
     </div>
@@ -383,6 +387,7 @@ main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 80px; }
       </div>
       <p style="font-size:14px;color:var(--text2);margin-bottom:18px;">Enter your email and we'll send a reset link.</p>
       <div class="auth-field"><label>Email</label><input type="email" id="forgot-email" placeholder="you@example.com"></div>
+      <div class="auth-turnstile" id="forgot-turnstile"></div>
       <button class="btn-auth" onclick="doForgotPassword()">Send Reset Link</button>
       <a class="auth-forgot" onclick="authTab('login')">← Back to sign in</a>
       <div class="auth-err" id="forgot-err"></div>
@@ -779,11 +784,42 @@ function nightsBetween(a, b) {
 }
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
+let authView = 'login'; // 'login' | 'register' | 'forgot' | 'reset'
+
+// Turnstile bot check: one widget, re-rendered for whichever auth view is showing
+const TURNSTILE_ACTIONS = { login: 'login', register: 'register', forgot: 'forgot-password' };
+const TURNSTILE_WAIT_MSG = 'Bot check not finished — wait a moment and try again, or refresh the page.';
+let turnstileId = null;
+
+function mountTurnstile() {
+  if (!window.turnstile) return; // script not loaded yet; its onload calls this again
+  if (turnstileId !== null) { turnstile.remove(turnstileId); turnstileId = null; }
+  const action = TURNSTILE_ACTIONS[authView];
+  if (!action || document.getElementById('auth-overlay').classList.contains('hidden')) return;
+  const box = document.getElementById(authView + '-turnstile');
+  turnstileId = turnstile.render(box, {
+    sitekey: '0x4AAAAAAG0QnoM0zW3ecNUr',
+    action,
+    size: box.clientWidth < 300 ? 'compact' : 'flexible',
+  });
+}
+
+function getTurnstileToken() {
+  return (window.turnstile && turnstileId !== null && turnstile.getResponse(turnstileId)) || '';
+}
+
+// Tokens are single-use, so get a new one after every attempt
+function resetTurnstile() {
+  if (window.turnstile && turnstileId !== null) turnstile.reset(turnstileId);
+}
+
 function authTab(tab) {
+  authView = tab;
   document.getElementById('login-form').style.display = tab === 'login' ? '' : 'none';
   document.getElementById('register-form').style.display = tab === 'register' ? '' : 'none';
   document.getElementById('forgot-form').style.display = tab === 'forgot' ? 'block' : 'none';
   document.getElementById('reset-form').style.display = tab === 'reset' ? '' : 'none';
+  mountTurnstile();
 }
 
 function selectRole(role) {
@@ -802,11 +838,15 @@ async function doLogin() {
   const pass  = document.getElementById('login-pass').value;
   const err   = document.getElementById('login-err');
   err.textContent = '';
+  const botToken = getTurnstileToken();
+  if (!botToken) { err.textContent = TURNSTILE_WAIT_MSG; return; }
   try {
-    const data = await api('POST', '/api/login', { email, password: pass });
+    const data = await api('POST', '/api/login', { email, password: pass, 'cf-turnstile-response': botToken });
     onLogin(data);
   } catch (e) {
     err.textContent = e.message;
+  } finally {
+    resetTurnstile();
   }
 }
 
@@ -817,11 +857,15 @@ async function doRegister() {
   const role  = getSelectedRole();
   const err   = document.getElementById('reg-err');
   err.textContent = '';
+  const botToken = getTurnstileToken();
+  if (!botToken) { err.textContent = TURNSTILE_WAIT_MSG; return; }
   try {
-    const data = await api('POST', '/api/register', { email, password: pass, role, display_name: name });
+    const data = await api('POST', '/api/register', { email, password: pass, role, display_name: name, 'cf-turnstile-response': botToken });
     onLogin(data);
   } catch (e) {
     err.textContent = e.message;
+  } finally {
+    resetTurnstile();
   }
 }
 
@@ -829,12 +873,16 @@ async function doForgotPassword() {
   const email = document.getElementById('forgot-email').value.trim();
   const err   = document.getElementById('forgot-err');
   err.textContent = '';
+  const botToken = getTurnstileToken();
+  if (!botToken) { err.textContent = TURNSTILE_WAIT_MSG; return; }
   try {
-    await api('POST', '/api/auth/forgot-password', { email });
+    await api('POST', '/api/auth/forgot-password', { email, 'cf-turnstile-response': botToken });
     showToast('Reset link sent — check your email');
     authTab('login');
   } catch (e) {
     err.textContent = e.message;
+  } finally {
+    resetTurnstile();
   }
 }
 
@@ -842,6 +890,7 @@ function onLogin(data) {
   TOKEN = data.token;
   localStorage.setItem('hc_token', TOKEN);
   document.getElementById('auth-overlay').classList.add('hidden');
+  mountTurnstile(); // screen is hidden, so this just removes the widget
   loadUser();
 }
 
@@ -860,6 +909,7 @@ async function loadUser() {
     TOKEN = null;
     localStorage.removeItem('hc_token');
     document.getElementById('auth-overlay').classList.remove('hidden');
+    mountTurnstile();
   }
 }
 
@@ -1790,5 +1840,6 @@ if (TOKEN && !resetToken) {
   }
 }
 </script>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=mountTurnstile" async defer></script>
 </body>
 </html>
