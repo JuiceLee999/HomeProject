@@ -214,7 +214,7 @@ router.post('/api/auth/forgot-password', resetLimiter, requireJSON, ar(async (re
       subject: 'Reset your Himpcamp password',
       text:    `You requested a password reset.\n\nClick below to set a new password (expires in 1 hour):\n\n${resetUrl}\n\nIf you didn't request this, ignore this email.`,
       html:    `<p>You requested a password reset for your Himpcamp account.</p><p><a href="${resetUrl}">Reset your password →</a></p><p>Link expires in 1 hour.</p>`,
-    }).catch(() => {});
+    }).catch(err => console.error('Password reset email failed:', err.message));
   }
   res.json({ ok: true });
 }));

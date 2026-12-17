@@ -387,6 +387,14 @@ main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 80px; }
       <a class="auth-forgot" onclick="authTab('login')">← Back to sign in</a>
       <div class="auth-err" id="forgot-err"></div>
     </div>
+
+    <div id="reset-form" style="display:none">
+      <h3 style="margin-bottom:18px;color:var(--forest)">Set new password</h3>
+      <div class="auth-field"><label>New Password</label><input type="password" id="reset-pass" placeholder="12+ chars, or 8+ with a number/symbol"></div>
+      <button class="btn-auth" onclick="doResetPassword()">Set Password</button>
+      <a class="auth-forgot" onclick="authTab('login')">← Back to sign in</a>
+      <div class="auth-err" id="reset-err"></div>
+    </div>
   </div>
 </div>
 
@@ -774,7 +782,8 @@ function nightsBetween(a, b) {
 function authTab(tab) {
   document.getElementById('login-form').style.display = tab === 'login' ? '' : 'none';
   document.getElementById('register-form').style.display = tab === 'register' ? '' : 'none';
-  document.getElementById('forgot-form').style.display = tab === 'forgot' ? '' : 'none';
+  document.getElementById('forgot-form').style.display = tab === 'forgot' ? 'block' : 'none';
+  document.getElementById('reset-form').style.display = tab === 'reset' ? '' : 'none';
 }
 
 function selectRole(role) {
@@ -878,33 +887,31 @@ function handleUrlParams() {
     showView('host-dashboard');
     showToast('Stripe onboarding complete');
     loadDashboard();
-  } else if (p.has('reset')) {
-    // handled before login — show reset form (simplified: treat as login for now)
-    const rt = p.get('reset');
-    history.replaceState({}, '', location.pathname);
-    showResetForm(rt);
   }
 }
 
+let pendingResetToken = null;
+
 function showResetForm(token) {
-  // Simple inline reset by re-using auth overlay
+  pendingResetToken = token;
   document.getElementById('auth-overlay').classList.remove('hidden');
-  document.getElementById('login-form').innerHTML = `
-    <h3 style="margin-bottom:18px;color:var(--forest)">Set new password</h3>
-    <div class="auth-field"><label>New Password</label><input type="password" id="reset-pass" placeholder="12+ chars"></div>
-    <button class="btn-auth" onclick="doResetPassword('${token}')">Set Password</button>
-    <div class="auth-err" id="reset-err"></div>
-  `;
-  authTab('login');
+  authTab('reset');
 }
 
-async function doResetPassword(token) {
-  const pass = document.getElementById('reset-pass').value;
-  const err  = document.getElementById('reset-err');
+async function doResetPassword() {
+  const passEl = document.getElementById('reset-pass');
+  const err    = document.getElementById('reset-err');
   err.textContent = '';
   try {
-    const data = await api('POST', '/api/auth/reset-password', { token, password: pass });
-    onLogin(data);
+    const data = await api('POST', '/api/auth/reset-password', { token: pendingResetToken, password: passEl.value });
+    // Password changed: old sessions are revoked, so go back to sign in
+    pendingResetToken = null;
+    passEl.value = '';
+    TOKEN = null;
+    localStorage.removeItem('hc_token');
+    authTab('login');
+    document.getElementById('login-email').value = data.email;
+    showToast('Password updated — please sign in');
   } catch (e) {
     err.textContent = e.message;
   }
@@ -1766,7 +1773,8 @@ function closeModal(id) {
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────────
-if (TOKEN) {
+const resetToken = new URLSearchParams(location.search).get('reset');
+if (TOKEN && !resetToken) {
   document.getElementById('auth-overlay').classList.add('hidden');
   loadUser();
 } else {
@@ -1776,6 +1784,10 @@ if (TOKEN) {
   document.getElementById('view-explore').classList.add('active');
   currentView = 'explore';
   loadExplore();
+  if (resetToken) {
+    history.replaceState({}, '', location.pathname);
+    showResetForm(resetToken);
+  }
 }
 </script>
 </body>
