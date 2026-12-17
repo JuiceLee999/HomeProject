@@ -46,14 +46,14 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc:    ["'self'"],
-      scriptSrc:     ["'self'", "'unsafe-inline'"],
+      scriptSrc:     ["'self'", "'unsafe-inline'", "https://challenges.cloudflare.com"],
       scriptSrcAttr: ["'unsafe-inline'"],
       styleSrc:      ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
       fontSrc:       ["https://fonts.gstatic.com"],
       imgSrc:        ["'self'", "data:", "blob:"],
       connectSrc:    ["'self'"],
       mediaSrc:      ["'self'", "blob:"],
-      frameSrc:      ["'none'"],
+      frameSrc:      ["https://challenges.cloudflare.com"],
       objectSrc:     ["'none'"],
       baseUri:       ["'self'"],
     }
@@ -131,8 +131,39 @@ function requireJSON(req, res, next) {
   next();
 }
 
+// ── Turnstile (bot check) ─────────────────────────────────────────────────────
+const TURNSTILE_HOSTNAMES = new Set(
+  (process.env.TURNSTILE_HOSTNAMES || '').split(',').map(h => h.trim()).filter(Boolean)
+);
+
+// Rejects the request unless it carries a valid, unused token for this action.
+const requireTurnstile = action => async (req, res, next) => {
+  const reject = () => res.status(403).json({ error: 'Bot check failed — please try again.' });
+  const token = (req.body || {})['cf-turnstile-response'];
+  if (typeof token !== 'string' || !token || token.length > 2048) return reject();
+
+  let result;
+  try {
+    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      signal: AbortSignal.timeout(10000),
+      body: new URLSearchParams({ secret: process.env.TURNSTILE_SECRET || '', response: token }),
+    });
+    if (!r.ok) throw new Error(`siteverify ${r.status}`);
+    result = await r.json();
+  } catch (err) {
+    console.error('Turnstile check failed:', err.message);
+    return reject();
+  }
+  if (result.success !== true || result.action !== action || !TURNSTILE_HOSTNAMES.has(result.hostname)) {
+    console.warn('Turnstile rejected:', action, result.action, result.hostname, result['error-codes']);
+    return reject();
+  }
+  next();
+};
+
 // ── Auth ──────────────────────────────────────────────────────────────────────
-router.post('/api/register', authLimiter, requireJSON, ar(async (req, res) => {
+router.post('/api/register', authLimiter, requireJSON, requireTurnstile('register'), ar(async (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !isValidEmail(email)) return res.status(400).json({ error: 'Valid email required' });
   if (!isStrongPassword(password)) return res.status(400).json({ error: 'Password must be 12+ characters, or 8+ characters with at least one number or symbol' });
@@ -149,7 +180,7 @@ router.post('/api/register', authLimiter, requireJSON, ar(async (req, res) => {
   res.json({ token, email: email.toLowerCase() });
 }));
 
-router.post('/api/login', authLimiter, requireJSON, ar(async (req, res) => {
+router.post('/api/login', authLimiter, requireJSON, requireTurnstile('login'), ar(async (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
 
@@ -171,7 +202,7 @@ router.post('/api/logout', verifyToken, requireJSON, ar(async (req, res) => {
   res.json({ ok: true });
 }));
 
-router.post('/api/auth/forgot-password', resetLimiter, requireJSON, ar(async (req, res) => {
+router.post('/api/auth/forgot-password', resetLimiter, requireJSON, requireTurnstile('forgot-password'), ar(async (req, res) => {
   const { email } = req.body || {};
   if (!email || !isValidEmail(email)) return res.status(400).json({ error: 'Valid email required' });
 
