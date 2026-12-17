@@ -10,6 +10,7 @@ const Stripe    = require('stripe');
 const db        = require('./db/index');
 
 const app  = express();
+app.set('trust proxy', 'loopback'); // nginx is local; gives rate limiters the visitor's real IP
 const PORT = process.env.PORT || 3006;
 let JWT_SECRET;
 let stripe;
@@ -58,19 +59,21 @@ function parseListing(row) {
 
 // Stripe webhook needs raw body — register BEFORE express.json
 const BASE = process.env.BASE_PATH || '/camp';
+// Reset links in emails use this fixed address, never request headers (those can be faked).
+const PUBLIC_URL = (process.env.PUBLIC_URL || 'https://juicyware.us') + BASE;
 app.use(`${BASE}/api/stripe/webhook`, express.raw({ type: 'application/json' }));
 
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc:    ["'self'"],
-      scriptSrc:     ["'self'", "'unsafe-inline'", "https://js.stripe.com"],
+      scriptSrc:     ["'self'", "'unsafe-inline'", "https://js.stripe.com", "https://challenges.cloudflare.com"],
       scriptSrcAttr: ["'unsafe-inline'"],
       styleSrc:      ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
       fontSrc:       ["https://fonts.gstatic.com"],
       imgSrc:        ["'self'", "data:", "blob:"],
       connectSrc:    ["'self'", "https://api.stripe.com"],
-      frameSrc:      ["https://js.stripe.com", "https://hooks.stripe.com"],
+      frameSrc:      ["https://js.stripe.com", "https://hooks.stripe.com", "https://challenges.cloudflare.com"],
       objectSrc:     ["'none'"],
       baseUri:       ["'self'"],
     }
@@ -106,11 +109,12 @@ async function verifyToken(req, res, next) {
   if (!auth || !auth.startsWith('Bearer ')) return res.status(401).json({ error: 'Unauthorized' });
   try {
     const decoded = jwt.verify(auth.slice(7), JWT_SECRET);
-    const userRow = await db.getOne('SELECT last_logout_at FROM users WHERE id = $1', [decoded.userId]);
-    if (userRow && decoded.iat * 1000 < (userRow.last_logout_at || 0)) {
+    const userRow = await db.getOne('SELECT last_logout_at, role FROM users WHERE id = $1', [decoded.userId]);
+    if (!userRow) return res.status(401).json({ error: 'Account not found' });
+    if (decoded.iat * 1000 < (userRow.last_logout_at || 0)) {
       return res.status(401).json({ error: 'Token revoked' });
     }
-    req.user = decoded;
+    req.user = { ...decoded, role: userRow.role }; // role comes from the database, not the token
     next();
   } catch {
     res.status(401).json({ error: 'Invalid token' });
@@ -129,8 +133,39 @@ router.get('/api/config', (req, res) => {
   res.json({ stripePublishableKey: process.env.STRIPE_PUBLISHABLE_KEY || '' });
 });
 
+// ── Turnstile (bot check) ─────────────────────────────────────────────────────
+const TURNSTILE_HOSTNAMES = new Set(
+  (process.env.TURNSTILE_HOSTNAMES || '').split(',').map(h => h.trim()).filter(Boolean)
+);
+
+// Rejects the request unless it carries a valid, unused token for this action.
+const requireTurnstile = action => async (req, res, next) => {
+  const reject = () => res.status(403).json({ error: 'Bot check failed — please try again.' });
+  const token = (req.body || {})['cf-turnstile-response'];
+  if (typeof token !== 'string' || !token || token.length > 2048) return reject();
+
+  let result;
+  try {
+    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      signal: AbortSignal.timeout(10000),
+      body: new URLSearchParams({ secret: process.env.TURNSTILE_SECRET || '', response: token }),
+    });
+    if (!r.ok) throw new Error(`siteverify ${r.status}`);
+    result = await r.json();
+  } catch (err) {
+    console.error('Turnstile check failed:', err.message);
+    return reject();
+  }
+  if (result.success !== true || result.action !== action || !TURNSTILE_HOSTNAMES.has(result.hostname)) {
+    console.warn('Turnstile rejected:', action, result.action, result.hostname, result['error-codes']);
+    return reject();
+  }
+  next();
+};
+
 // ── Auth ──────────────────────────────────────────────────────────────────────
-router.post('/api/register', authLimiter, requireJSON, ar(async (req, res) => {
+router.post('/api/register', authLimiter, requireJSON, requireTurnstile('register'), ar(async (req, res) => {
   const { email, password, role = 'guest', display_name = '' } = req.body || {};
   if (!email || !isValidEmail(email)) return res.status(400).json({ error: 'Valid email required' });
   if (!isStrongPassword(password)) return res.status(400).json({ error: 'Password must be 12+ characters, or 8+ with a number or symbol' });
@@ -148,7 +183,7 @@ router.post('/api/register', authLimiter, requireJSON, ar(async (req, res) => {
   res.json({ token, email: user.email, role: user.role });
 }));
 
-router.post('/api/login', authLimiter, requireJSON, ar(async (req, res) => {
+router.post('/api/login', authLimiter, requireJSON, requireTurnstile('login'), ar(async (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
 
@@ -188,7 +223,7 @@ router.put('/api/me', verifyToken, requireJSON, ar(async (req, res) => {
   res.json({ ok: true });
 }));
 
-router.post('/api/auth/forgot-password', resetLimiter, requireJSON, ar(async (req, res) => {
+router.post('/api/auth/forgot-password', resetLimiter, requireJSON, requireTurnstile('forgot-password'), ar(async (req, res) => {
   const { email } = req.body || {};
   if (!email || !isValidEmail(email)) return res.status(400).json({ error: 'Valid email required' });
 
@@ -204,9 +239,7 @@ router.post('/api/auth/forgot-password', resetLimiter, requireJSON, ar(async (re
       [tokenHash, user.id, expiresAt]
     );
 
-    const proto    = req.headers['x-forwarded-proto'] || req.protocol;
-    const host     = req.headers['x-forwarded-host']  || req.get('host');
-    const resetUrl = `${proto}://${host}${BASE}?reset=${rawToken}`;
+    const resetUrl = `${PUBLIC_URL}?reset=${rawToken}`;
 
     await mailer.sendMail({
       from:    process.env.EMAIL_FROM || process.env.EMAIL_USER,
@@ -214,7 +247,7 @@ router.post('/api/auth/forgot-password', resetLimiter, requireJSON, ar(async (re
       subject: 'Reset your Himpcamp password',
       text:    `You requested a password reset.\n\nClick below to set a new password (expires in 1 hour):\n\n${resetUrl}\n\nIf you didn't request this, ignore this email.`,
       html:    `<p>You requested a password reset for your Himpcamp account.</p><p><a href="${resetUrl}">Reset your password →</a></p><p>Link expires in 1 hour.</p>`,
-    }).catch(() => {});
+    }).catch(err => console.error('Password reset email failed:', err.message));
   }
   res.json({ ok: true });
 }));

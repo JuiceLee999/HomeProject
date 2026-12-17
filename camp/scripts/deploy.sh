@@ -18,19 +18,8 @@ npm install --omit=dev
 echo "==> Restarting app..."
 if command -v pm2 &> /dev/null; then
   pm2 delete himpcamp 2>/dev/null || true
-  BASE_PATH=/camp \
-  PORT=3006 \
-  DATABASE_URL=$(grep -m1 'export HIMPCAMP_DATABASE_URL=' /root/.bashrc | cut -d'"' -f2) \
-  JWT_SECRET=$(grep 'JWT_SECRET' /root/.bashrc | cut -d'"' -f2) \
-  STRIPE_SECRET_KEY=$(grep 'STRIPE_SECRET_KEY' /root/.bashrc | cut -d'"' -f2) \
-  STRIPE_WEBHOOK_SECRET=$(grep 'STRIPE_WEBHOOK_SECRET' /root/.bashrc | cut -d'"' -f2) \
-  STRIPE_PUBLISHABLE_KEY=$(grep 'STRIPE_PUBLISHABLE_KEY' /root/.bashrc | cut -d'"' -f2) \
-  EMAIL_HOST=$(grep 'EMAIL_HOST' /root/.bashrc | cut -d'"' -f2) \
-  EMAIL_PORT=$(grep 'EMAIL_PORT' /root/.bashrc | cut -d'"' -f2) \
-  EMAIL_USER=$(grep 'EMAIL_USER' /root/.bashrc | cut -d'"' -f2) \
-  EMAIL_PASS=$(grep 'EMAIL_PASS' /root/.bashrc | cut -d'"' -f2) \
-  EMAIL_FROM=$(grep 'EMAIL_FROM' /root/.bashrc | cut -d'"' -f2) \
-  pm2 start server.js --name himpcamp --cwd "$APP_DIR"
+  # Env vars (DB, Stripe, email) live in ecosystem.config.js on the server
+  pm2 start "$REPO_DIR/ecosystem.config.js" --only himpcamp
   pm2 save
 else
   echo "WARNING: pm2 not found."
