@@ -109,11 +109,12 @@ async function verifyToken(req, res, next) {
   if (!auth || !auth.startsWith('Bearer ')) return res.status(401).json({ error: 'Unauthorized' });
   try {
     const decoded = jwt.verify(auth.slice(7), JWT_SECRET);
-    const userRow = await db.getOne('SELECT last_logout_at FROM users WHERE id = $1', [decoded.userId]);
-    if (userRow && decoded.iat * 1000 < (userRow.last_logout_at || 0)) {
+    const userRow = await db.getOne('SELECT last_logout_at, role FROM users WHERE id = $1', [decoded.userId]);
+    if (!userRow) return res.status(401).json({ error: 'Account not found' });
+    if (decoded.iat * 1000 < (userRow.last_logout_at || 0)) {
       return res.status(401).json({ error: 'Token revoked' });
     }
-    req.user = decoded;
+    req.user = { ...decoded, role: userRow.role }; // role comes from the database, not the token
     next();
   } catch {
     res.status(401).json({ error: 'Invalid token' });
