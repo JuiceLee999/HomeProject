@@ -13,6 +13,7 @@ const nodemailer  = require('nodemailer');
 const db          = require('./db/index');
 
 const app  = express();
+app.set('trust proxy', 'loopback'); // nginx is local; gives rate limiters the visitor's real IP
 const PORT = process.env.PORT || 3001;
 let JWT_SECRET;
 
@@ -62,6 +63,8 @@ app.use(helmet({
 app.use(express.json({ limit: '25mb' }));
 
 const BASE = process.env.BASE_PATH || '/shit';
+// Links in emails and QR codes use this fixed address, never request headers (those can be faked).
+const PUBLIC_URL = (process.env.PUBLIC_URL || 'https://juicyware.us') + BASE;
 const router = express.Router();
 router.use(express.static(path.join(__dirname, 'public')));
 
@@ -218,10 +221,7 @@ router.post('/api/auth/forgot-password', resetLimiter, requireJSON, requireTurns
       [tokenHash, user.id, expiresAt]
     );
 
-    const proto    = req.headers['x-forwarded-proto'] || req.protocol;
-    const host     = req.headers['x-forwarded-host']  || req.get('host');
-    const basePath = process.env.BASE_PATH || '';
-    const resetUrl = `${proto}://${host}${basePath}?reset=${rawToken}`;
+    const resetUrl = `${PUBLIC_URL}?reset=${rawToken}`;
 
     await mailer.sendMail({
       from:    process.env.EMAIL_FROM || process.env.EMAIL_USER,
@@ -557,9 +557,7 @@ router.get('/api/items/:id/qr', verifyToken, ar(async (req, res) => {
   );
   if (!item) return res.status(404).json({ error: 'Not found' });
 
-  const proto = req.headers['x-forwarded-proto'] || req.protocol;
-  const host  = req.headers['x-forwarded-host']  || req.get('host');
-  const url   = `${proto}://${host}/i/${item.qr_token}`;
+  const url = `${PUBLIC_URL}/i/${item.qr_token}`;
 
   try {
     const svg = await QRCode.toString(url, { type: 'svg', margin: 2, width: 256,
@@ -787,10 +785,8 @@ router.get('/api/lists/:id/qr', verifyToken, ar(async (req, res) => {
   }
   if (!list) return res.status(404).json({ error: 'Not found' });
 
-  const proto = req.headers['x-forwarded-proto'] || req.protocol;
-  const host  = req.headers['x-forwarded-host']  || req.get('host');
   try {
-    const svg = await QRCode.toString(`${proto}://${host}/l/${list.qr_token}`,
+    const svg = await QRCode.toString(`${PUBLIC_URL}/l/${list.qr_token}`,
       { type: 'svg', margin: 2, width: 256, color: { dark: '#22d45a', light: '#080c09' } });
     res.setHeader('Content-Type', 'image/svg+xml');
     res.send(svg);
@@ -1022,8 +1018,6 @@ router.post('/api/items/qr-sheet', verifyToken, requireJSON, ar(async (req, res)
   const orderedItems = ids.map(id => byId[id]).filter(Boolean);
   if (!orderedItems.length) return res.status(404).json({ error: 'No matching items' });
 
-  const proto = req.headers['x-forwarded-proto'] || req.protocol;
-  const host  = req.headers['x-forwarded-host']  || req.get('host');
 
   // Layout constants (1 pt = 1/72 inch)
   const IN = 72;
@@ -1057,7 +1051,7 @@ router.post('/api/items/qr-sheet', verifyToken, requireJSON, ar(async (req, res)
     doc.rect(x, y, CELL_W, CELL_H).strokeColor('#bbbbbb').lineWidth(0.5).stroke();
 
     // QR code (black on white for reliable scanning when printed)
-    const url = `${proto}://${host}/i/${orderedItems[i].qr_token}`;
+    const url = `${PUBLIC_URL}/i/${orderedItems[i].qr_token}`;
     const qrBuf = await QRCode.toBuffer(url, {
       type: 'png', margin: 1, width: 144,
       color: { dark: '#000000', light: '#ffffff' },
