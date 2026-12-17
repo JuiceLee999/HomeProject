@@ -10,6 +10,7 @@ const Stripe    = require('stripe');
 const db        = require('./db/index');
 
 const app  = express();
+app.set('trust proxy', 'loopback'); // nginx is local; gives rate limiters the visitor's real IP
 const PORT = process.env.PORT || 3006;
 let JWT_SECRET;
 let stripe;
@@ -58,6 +59,8 @@ function parseListing(row) {
 
 // Stripe webhook needs raw body — register BEFORE express.json
 const BASE = process.env.BASE_PATH || '/camp';
+// Reset links in emails use this fixed address, never request headers (those can be faked).
+const PUBLIC_URL = (process.env.PUBLIC_URL || 'https://juicyware.us') + BASE;
 app.use(`${BASE}/api/stripe/webhook`, express.raw({ type: 'application/json' }));
 
 app.use(helmet({
@@ -204,9 +207,7 @@ router.post('/api/auth/forgot-password', resetLimiter, requireJSON, ar(async (re
       [tokenHash, user.id, expiresAt]
     );
 
-    const proto    = req.headers['x-forwarded-proto'] || req.protocol;
-    const host     = req.headers['x-forwarded-host']  || req.get('host');
-    const resetUrl = `${proto}://${host}${BASE}?reset=${rawToken}`;
+    const resetUrl = `${PUBLIC_URL}?reset=${rawToken}`;
 
     await mailer.sendMail({
       from:    process.env.EMAIL_FROM || process.env.EMAIL_USER,
